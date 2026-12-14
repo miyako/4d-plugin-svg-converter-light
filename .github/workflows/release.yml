@@ -176,12 +176,53 @@ jobs:
           }
           Get-ChildItem $canonicalDir
 
+      # svg-converter-light: these runtime files are committed in the bundle (no build step
+      # produces them) and ship next to the plugin, so they are signed with
+      # it. The pins are the committed files; a changed or added .dll/.exe
+      # fails here instead of being signed or shipped unsigned: update the
+      # pins only after checking the new files.
+      - name: check committed Windows runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64"
+          $product = "${{ env.PRODUCT_NAME }}"
+          $pins = [ordered]@{
+            'libcairo-2.dll'      = '5f1d010bcc2136d5c28b340b0e0deb1a971bbd7e8506f4ac13c3bcb9a951d7a2'
+            'libfontconfig-1.dll' = 'a12447edce54f83a2f6ade9614d7b448905d7c0515420eb16a232a6fa3892ddb'
+            'libfreetype-6.dll'   = '34a292e3a9fe656d4ef34aab603ef950d49ce2304b00fd1e1de904f2ddaa4a3d'
+            'libiconv-2.dll'      = '1b1e136e49a7f92929c3c0a7e286f98f3f0b29e8b55156284f2647e3580faa47'
+            'libjpeg-9.dll'       = 'f8466f704808bb09349421f64385dff381197e56259bf6fb1ae832499c556ea8'
+            'libpixman-1-0.dll'   = '8f01a22cfde50ee0cacdff1c03a78be94945f7500074727ae78e290ea14aebd6'
+            'libpng16-16.dll'     = 'fb87912ecce0d36f7601647c7bea3a3ddfdf65a7da5f3e0a61801e0f359fd11f'
+            'libxml2-2.dll'       = 'b9c49e9526bd1ba87cccef346f3c2804e2ce64a304dd156614501a1c9787c424'
+            'zlib1.dll'           = 'ea1ba0a0d5787c72b31f5eafb3c5d902bc7281d2df5b7808b00163031c646f43'
+          }
+          foreach ($name in $pins.Keys) {
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dir $name)).Hash.ToLowerInvariant()
+            if ($actual -cne $pins[$name]) { throw "$name does not match its pinned SHA-256: $actual" }
+            Write-Host "$name $actual"
+          }
+          $unexpected = @(Get-ChildItem -LiteralPath $dir -File | Where-Object {
+            $_.Extension -in '.dll', '.exe', '.4dx' -and $_.Name -ne "$product.4DX" -and -not $pins.Contains($_.Name) })
+          if ($unexpected.Count) { throw "unpinned Windows executables: $($unexpected.Name -join ', ')" }
+
       - name: upload unsigned windows binary
         id: unsigned
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/${{ env.PRODUCT_NAME }}.4DX
+          path: |
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/${{ env.PRODUCT_NAME }}.4DX
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libcairo-2.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libfontconfig-1.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libfreetype-6.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libiconv-2.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libjpeg-9.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libpixman-1-0.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libpng16-16.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/libxml2-2.dll
+            ${{ env.PRODUCT_NAME }}.4dbase/Plugins/${{ env.PRODUCT_NAME }}.bundle/Contents/Windows64/zlib1.dll
           if-no-files-found: error
           retention-days: 1
 
@@ -202,17 +243,27 @@ jobs:
     permissions:
       contents: read
     outputs:
-      signed-sha256: ${{ steps.check.outputs.signed-sha256 }}
+      signed-manifest: ${{ steps.check.outputs.signed-manifest }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.sign-windows.outputs.signed-artifact-id }}
           path: signed-windows
           merge-multiple: true
-      - name: Bind signed SVG Converter Light.4DX to this run
+      - name: Bind signed SVG Converter Light.4DX and runtime files to this run
         id: check
         env:
-          SIGNED_FILE: SVG Converter Light.4DX
+          SIGNED_FILES: |
+            SVG Converter Light.4DX
+            libcairo-2.dll
+            libfontconfig-1.dll
+            libfreetype-6.dll
+            libiconv-2.dll
+            libjpeg-9.dll
+            libpixman-1-0.dll
+            libpng16-16.dll
+            libxml2-2.dll
+            zlib1.dll
           UNSIGNED_ARTIFACT_ID: ${{ needs.build-windows.outputs.artifact-id }}
           UNSIGNED_ARTIFACT_DIGEST: ${{ needs.build-windows.outputs.artifact-digest }}
         run: |
@@ -231,17 +282,20 @@ jobs:
           if bad or src.get("artifact_sha256", "").removeprefix("sha256:") != digest:
               raise SystemExit(f"evidence does not match this run: {bad or ['artifact_sha256']}")
           files = ev["files"]
-          if [f["path"] for f in files] != [env["SIGNED_FILE"]]:
-              raise SystemExit("evidence must cover exactly the one plugin file")
-          f = files[0]
-          signed = hashlib.sha256((root / "signed" / f["path"]).read_bytes()).hexdigest()
-          original = hashlib.sha256((root / "original" / f["path"]).read_bytes()).hexdigest()
-          if (signed != f["signed_sha256"] or original != f["original_sha256"]
-                  or f["signature"].get("valid") is not True or f["signature"].get("timestamped") is not True):
-              raise SystemExit("signed file does not match its verified evidence")
-          print(f"{f['path']}: {original} -> {signed}")
+          expected = [line.strip() for line in env["SIGNED_FILES"].splitlines() if line.strip()]
+          if sorted(f["path"] for f in files) != sorted(expected):
+              raise SystemExit("evidence must cover exactly the plugin and its runtime files")
+          manifest = []
+          for f in files:
+              signed = hashlib.sha256((root / "signed" / f["path"]).read_bytes()).hexdigest()
+              original = hashlib.sha256((root / "original" / f["path"]).read_bytes()).hexdigest()
+              if (signed != f["signed_sha256"] or original != f["original_sha256"]
+                      or f["signature"].get("valid") is not True or f["signature"].get("timestamped") is not True):
+                  raise SystemExit(f"{f['path']}: signed file does not match its verified evidence")
+              print(f"{f['path']}: {original} -> {signed}")
+              manifest.append(f"{signed}  winbuild/{f['path']}")
           with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"signed-sha256={signed}\n")
+              out.write("signed-manifest<<SIGNED_MANIFEST_EOF\n" + "\n".join(manifest) + "\nSIGNED_MANIFEST_EOF\n")
           PY
 
   build-macos:
@@ -357,13 +411,27 @@ jobs:
 
       - name: stage verified signed windows binary
         env:
-          SIGNED_FILE: SVG Converter Light.4DX
-          SIGNED_SHA256: ${{ needs.verify-signed-windows.outputs.signed-sha256 }}
+          SIGNED_FILES: |
+            SVG Converter Light.4DX
+            libcairo-2.dll
+            libfontconfig-1.dll
+            libfreetype-6.dll
+            libiconv-2.dll
+            libjpeg-9.dll
+            libpixman-1-0.dll
+            libpng16-16.dll
+            libxml2-2.dll
+            zlib1.dll
+          SIGNED_MANIFEST: ${{ needs.verify-signed-windows.outputs.signed-manifest }}
         run: |
           set -euo pipefail
           mkdir -p winbuild
-          cp "signed-windows/signed/$SIGNED_FILE" "winbuild/$SIGNED_FILE"
-          echo "$SIGNED_SHA256  winbuild/$SIGNED_FILE" | shasum -a 256 -c -
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            cp "signed-windows/signed/$f" "winbuild/$f"
+          done <<< "$SIGNED_FILES"
+          test "$(printf '%s\n' "$SIGNED_MANIFEST" | grep -c .)" -eq 10
+          printf '%s\n' "$SIGNED_MANIFEST" | shasum -a 256 -c -
 
       - name: import Developer ID certificate
         env:
@@ -474,6 +542,18 @@ jobs:
           fi
 
       - name: merge Windows binaries into the bundle
+        env:
+          SIGNED_FILES: |
+            SVG Converter Light.4DX
+            libcairo-2.dll
+            libfontconfig-1.dll
+            libfreetype-6.dll
+            libiconv-2.dll
+            libjpeg-9.dll
+            libpixman-1-0.dll
+            libpng16-16.dll
+            libxml2-2.dll
+            zlib1.dll
         run: |
           set -euo pipefail
           PRODUCT="${{ env.PRODUCT_NAME }}"
@@ -493,6 +573,15 @@ jobs:
 
           echo "Copying $SRC -> $BUNDLE/Contents/Windows64/${PRODUCT}.4DX"
           cp "$SRC" "$BUNDLE/Contents/Windows64/${PRODUCT}.4DX"
+
+          # replace the committed unsigned runtime files with the signed copies
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            [ "$f" = "${PRODUCT}.4DX" ] && continue
+            echo "Copying winbuild/$f -> $BUNDLE/Contents/Windows64/$f"
+            cp "winbuild/$f" "$BUNDLE/Contents/Windows64/$f"
+            cmp -s "winbuild/$f" "$BUNDLE/Contents/Windows64/$f"
+          done <<< "$SIGNED_FILES"
 
           echo "BUNDLE_PATH=$BUNDLE" >> "$GITHUB_ENV"
           ls -R "$BUNDLE/Contents"
