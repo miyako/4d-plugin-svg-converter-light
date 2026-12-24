@@ -31,7 +31,6 @@ void CBytes::toParamAtIndex(PackagePtr pParams, uint32_t index)
 	{
 		PA_Handle *h = (PA_Handle *)(pParams[index - 1]);
 		
-		if (*h) PA_DisposeHandle(*h);
 				
 		PA_Handle d = PA_NewHandle((unsigned int)this->_CBytes.size());
         
@@ -41,6 +40,7 @@ void CBytes::toParamAtIndex(PackagePtr pParams, uint32_t index)
             PA_UnlockHandle(d);
         }
 		
+		/* the previous handle belongs to 4D, which disposes of it: never call PA_DisposeHandle() on it here */
 		*h = d;
 	}
 }
